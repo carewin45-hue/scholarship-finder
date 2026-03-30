@@ -40,10 +40,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize Firestore with service account key
-cred = credentials.Certificate("serviceAccountKey.json")
-firebase_admin.initialize_app(cred)
-db = firestore.client()
+db = None
+
+
+def initialize_firestore():
+    global db
+
+    service_account_path = Path(__file__).with_name("serviceAccountKey.json")
+    if not service_account_path.exists():
+        print("ScholarSync backend starting without Firebase Admin credentials. Using demo data mode.")
+        return
+
+    try:
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(str(service_account_path))
+            firebase_admin.initialize_app(cred)
+        db = firestore.client()
+    except Exception as exc:
+        print(f"Failed to initialize Firebase Admin. Using demo data mode. Error: {exc}")
+        db = None
+
+
+initialize_firestore()
 
 
 def to_float(value, default=0.0):
@@ -179,7 +197,7 @@ def build_gemini_prompt(payload):
 def call_gemini(prompt):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise HTTPException(status_code=500, detail="Gemini API key is not configured")
+        return None
 
     endpoint = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -214,20 +232,176 @@ def call_gemini(prompt):
             payload = json.loads(response.read().decode("utf-8"))
     except urllib_error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="ignore")
-        raise HTTPException(status_code=502, detail=f"Gemini request failed: {detail}") from exc
+        print(f"Gemini request failed. Falling back to demo assistant mode. Error: {detail}")
+        return None
     except urllib_error.URLError as exc:
-        raise HTTPException(status_code=502, detail="Gemini service is unreachable from the backend") from exc
+        print("Gemini service is unreachable. Falling back to demo assistant mode.")
+        return None
 
     candidates = payload.get("candidates") or []
     if not candidates:
-        raise HTTPException(status_code=502, detail="Gemini returned no response")
+        return None
 
     parts = (((candidates[0] or {}).get("content") or {}).get("parts") or [])
     text_response = "\n".join(part.get("text", "") for part in parts if part.get("text")).strip()
     if not text_response:
-        raise HTTPException(status_code=502, detail="Gemini returned an empty response")
+        return None
 
     return text_response
+
+
+def find_matching_scholarship(message, scholarship_list):
+    normalized_message = normalize_text(message)
+    for scholarship in scholarship_list:
+        if normalize_text(scholarship.get("name")) in normalized_message:
+            return scholarship
+    return None
+
+
+def build_demo_documents(scholarship, student_context):
+    documents = [
+        "Aadhaar card",
+        "Passport-size photograph",
+        "Bank account details or passbook copy",
+        "Bonafide certificate or admission proof",
+    ]
+
+    if to_float(student_context.get("percentage")) > 0:
+        documents.append("Latest marksheets and academic certificates")
+
+    if scholarship.get("eligibleCastes"):
+        documents.append("Community or caste certificate")
+
+    if scholarship.get("eligibleReligions"):
+        documents.append("Minority community certificate if required by the scheme")
+
+    if scholarship.get("maxFamilyIncome") is not None:
+        documents.append("Income certificate")
+
+    if normalize_text(student_context.get("educationLevel")) == "under_grad":
+        documents.append("College ID card, fee receipt, or college admission letter")
+
+    unique_documents = []
+    for item in documents:
+        if item not in unique_documents:
+            unique_documents.append(item)
+    return unique_documents
+
+
+def build_demo_application_guidance(scholarship, student_context):
+    portal_name = "AICTE portal" if "aicte" in str(scholarship.get("applyLink", "")).lower() else "National Scholarship Portal"
+    steps = [
+        f"Application help for {scholarship.get('name')}:",
+        "",
+        "Before you open the portal:",
+        "1. Read the scheme details carefully and confirm your eligibility again.",
+        "2. Keep your documents ready before starting the application.",
+        "3. Register or log in on the official portal linked below.",
+        "",
+        "After entering the website, follow these steps:",
+        f"1. Search for \"{scholarship.get('name')}\" inside the {portal_name} dashboard.",
+        "2. Open the scholarship card and recheck the official eligibility, amount, and document list.",
+        "3. Choose the correct application type such as fresh application or renewal.",
+        "4. Fill in your personal details exactly as in your Aadhaar card, marksheets, and bank records.",
+        "5. Enter your academic details carefully, including institution name, course, year, and marks or CGPA.",
+    ]
+
+    if scholarship.get("maxFamilyIncome") is not None:
+        steps.append("6. Enter the family income details exactly as shown in your income certificate.")
+    if scholarship.get("eligibleCastes"):
+        steps.append("7. Select the correct community category and upload the caste certificate in the required format.")
+    if scholarship.get("eligibleReligions"):
+        steps.append("8. Fill in the minority community details carefully and upload the supporting certificate if required.")
+
+    next_index = len([step for step in steps if step[:2].rstrip(".").isdigit()]) + 1
+    steps.extend([
+        f"{next_index}. Upload all documents clearly, preview the form, and submit only after checking every field.",
+        f"{next_index + 1}. Track institute verification, district or state verification, and final approval status from the portal.",
+        "",
+        "Documents you should prepare:",
+        *[f"- {item}" for item in build_demo_documents(scholarship, student_context)],
+        "",
+        f"Official portal: {scholarship.get('applyLink') or 'https://scholarships.gov.in/'}",
+    ])
+
+    return "\n".join(steps)
+
+
+def build_demo_reply(payload):
+    message = str(payload.get("message") or "").strip()
+    lowered = normalize_text(message)
+    recommendations = payload.get("recommendations") or []
+    available_scholarships = payload.get("availableScholarships") or []
+    selected_scholarship = payload.get("selectedScholarship") or None
+    current_question = payload.get("currentQuestion") or None
+    needs_question_flow = bool(payload.get("needsQuestionFlow"))
+    student_context = summarize_student_context(payload.get("profile") or {}, payload.get("answers") or {})
+    scholarship_from_message = find_matching_scholarship(message, recommendations) or find_matching_scholarship(message, available_scholarships)
+
+    if needs_question_flow and current_question:
+        return f"Demo mode is active. Please answer this question first so I can continue: {current_question.get('prompt')}"
+
+    if selected_scholarship and any(keyword in lowered for keyword in ["apply", "application", "help", "steps"]):
+        return build_demo_application_guidance(selected_scholarship, student_context)
+
+    if selected_scholarship and "document" in lowered:
+        documents = build_demo_documents(selected_scholarship, student_context)
+        return "\n".join([
+            f"Documents for {selected_scholarship.get('name')}:",
+            "",
+            *[f"- {item}" for item in documents],
+        ])
+
+    if scholarship_from_message and any(keyword in lowered for keyword in ["detail", "about", "tell me", "what is", "eligibility"]):
+        return "\n".join([
+            scholarship_from_message.get("name", "Scholarship"),
+            f"Provider: {scholarship_from_message.get('provider') or 'Government of India'}",
+            f"Scheme: {scholarship_from_message.get('scheme') or 'National Scholarship Portal'}",
+            f"Amount: {scholarship_from_message.get('amount') or 'Not specified'}",
+            f"Deadline: {scholarship_from_message.get('deadline') or 'Not specified'}",
+            f"Eligibility: {scholarship_from_message.get('eligibility') or 'Refer to the official notification'}",
+            f"Official portal: {scholarship_from_message.get('applyLink') or 'https://scholarships.gov.in/'}",
+        ])
+
+    if len(recommendations) > 1 and any(keyword in lowered for keyword in ["compare", "difference"]):
+        top_items = recommendations[:3]
+        lines = ["Here is a quick comparison of your top options:", ""]
+        for index, scholarship in enumerate(top_items, start=1):
+            reasons = scholarship.get("reasons") or ["General eligibility appears to match your profile"]
+            lines.append(f"{index}. {scholarship.get('name')}: {'; '.join(reasons[:2])}")
+        lines.extend(["", "Choose one when you are ready, and I will guide you through the application steps."])
+        return "\n".join(lines)
+
+    if recommendations and any(keyword in lowered for keyword in ["best", "most suitable", "which one"]):
+        best_match = recommendations[0]
+        reasons = best_match.get("reasons") or ["General eligibility appears to match your profile"]
+        return "\n".join([
+            f"My best suggestion for you is {best_match.get('name')}.",
+            "",
+            "Why this looks like the strongest fit:",
+            *[f"- {reason}" for reason in reasons[:4]],
+            "",
+            "If you want, I can compare it with the other options or help you apply for it.",
+        ])
+
+    if recommendations and any(keyword in lowered for keyword in ["recommend", "scholarship", "suggest", "top"]):
+        lines = ["Here are the top scholarships I found for you:", ""]
+        for index, scholarship in enumerate(recommendations[:3], start=1):
+            fit_label = scholarship.get("fitLabel") or "Possible match"
+            lines.append(f"{index}. {scholarship.get('name')} ({fit_label})")
+        lines.extend(["", "You can choose one from the recommendation cards, or ask me to compare them."])
+        return "\n".join(lines)
+
+    if selected_scholarship:
+        return "\n".join([
+            f"You currently have {selected_scholarship.get('name')} selected.",
+            "Ask me about application steps, documents, eligibility, or deadline details for this scholarship.",
+        ])
+
+    if recommendations:
+        return "Demo mode is active. I have your recommendation list ready below. Ask for the best match, compare options, or select a scholarship for application steps."
+
+    return "Demo mode is active. Complete your profile, then I can recommend scholarships and guide you through the application process."
 
 
 def build_student_context(profile):
@@ -301,8 +475,10 @@ def calculate_match_score(student, scholarship):
 # -------------------------------
 @app.get("/scholarships")
 def get_scholarships():
-    docs = db.collection("scholarships").stream()
-    scholarships = [doc.to_dict() for doc in docs]
+    scholarships = []
+    if db is not None:
+        docs = db.collection("scholarships").stream()
+        scholarships = [doc.to_dict() for doc in docs]
     official_source = list(FALLBACK_SCHOLARSHIPS)
     provider_source = [s for s in scholarships if (s.get("source") == "provider" or s.get("createdBy"))]
 
@@ -319,6 +495,9 @@ def get_scholarships():
 # -------------------------------
 @app.get("/recommendations/{uid}")
 def recommend(uid: str):
+    if db is None:
+        raise HTTPException(status_code=503, detail="Recommendations from backend profile data are unavailable in demo mode")
+
     user_ref = db.collection("users").document(uid).get()
     if not user_ref.exists:
         raise HTTPException(status_code=404, detail="User profile not found")
@@ -357,4 +536,7 @@ def recommend(uid: str):
 def chatbot_respond(payload: dict = Body(...)):
     prompt = build_gemini_prompt(payload)
     response_text = call_gemini(prompt)
-    return {"reply": response_text}
+    if response_text:
+        return {"reply": response_text, "mode": "gemini"}
+
+    return {"reply": build_demo_reply(payload), "mode": "demo"}

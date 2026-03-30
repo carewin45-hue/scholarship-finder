@@ -13,8 +13,8 @@ ScholarSync is a student scholarship assistant for Indian government scholarship
 - Node.js 18+
 - Python 3.10+
 - A Firebase project with Authentication and Firestore enabled
-- A Firebase service account key file
-- A Gemini API key
+- A Firebase service account key file for full backend access
+- A Gemini API key for full AI responses
 
 ## 1. Clone The Repository
 
@@ -34,7 +34,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Add your Firebase service account file here:
+Add your Firebase service account file here for full backend access:
 
 - `backend/serviceAccountKey.json`
 
@@ -48,6 +48,19 @@ Start the backend:
 
 ```bash
 uvicorn app:app --reload --host 0.0.0.0 --port 8000
+
+## Demo Mode
+
+The backend can still run without `backend/.env` and without `backend/serviceAccountKey.json`.
+
+In demo mode:
+
+- official scholarship data still loads from the built-in catalog
+- the AI assistant still works with built-in chatbot guidance
+- Gemini-generated responses are replaced with local fallback responses
+- provider-backed Firestore data is not loaded
+
+This is useful for hackathon judging and quick local review.
 ```
 
 ## 3. Frontend Setup
