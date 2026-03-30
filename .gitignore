@@ -1,0 +1,7 @@
+.venv/
+.vscode/
+frontend/node_modules/
+backend/serviceAccountKey.json
+backend/.env
+backend/__pycache__/
+frontend/build/
