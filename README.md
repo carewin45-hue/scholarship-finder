@@ -112,3 +112,7 @@ These files should never be committed:
 - `backend/serviceAccountKey.json`
 
 They are already ignored by the repository `.gitignore`.
+
+## Optional local discovery and Telegram demo
+
+An alternative local prototype with conversational profile collection, Tavily web discovery, Supabase account storage, multilingual replies, and opt-in Telegram deadline messages is available in [`QUICK-DEMO.md`](QUICK-DEMO.md). It runs separately from the React/FastAPI/Firebase application. Use your own provider settings; no accounts or API keys are bundled.

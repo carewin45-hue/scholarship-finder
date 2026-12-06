@@ -77,3 +77,8 @@ bower_components
 !.yarn/versions
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Optional local demo configuration and user state
+quick-demo/*config.json
+quick-demo/*.sqlite3*
+quick-demo/__pycache__/
