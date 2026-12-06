@@ -702,9 +702,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     # A distinct port avoids accidentally reconnecting to an older demo.
     http = None
-    for port in [8025]:
+    for port in [int(os.environ.get('PORT', '8025'))]:
         try:
-            http = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+            http = ThreadingHTTPServer(('0.0.0.0' if os.environ.get('PORT') else '127.0.0.1', port), Handler)
             break
         except OSError as exc:
             if exc.errno not in (48, 98, 10048):
@@ -715,7 +715,7 @@ if __name__ == '__main__':
     url = 'http://127.0.0.1:' + str(http.server_port)
     print('ScholarSync ' + BUILD + '\nOPEN THIS ADDRESS: ' + url + '\nKeep this window open. Ctrl+C to stop.', flush=True)
     import sys
-    if '--no-browser' not in sys.argv:
+    if '--no-browser' not in sys.argv and not os.environ.get('PORT'):
         webbrowser.open(url)
     try:
         http.serve_forever()
